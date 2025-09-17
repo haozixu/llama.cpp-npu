@@ -148,3 +148,5 @@ poetry.toml
 /run-vim.sh
 /run-chat.sh
 .ccache/
+
+extras

@@ -707,7 +707,9 @@ struct clip_graph {
             ggml_set_name(inv_window_idx, "inv_window_idx");
             ggml_set_input(inv_window_idx);
             // mask for window attention
-            window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pos, n_pos);
+            const auto n_pos_pad = GGML_PAD(n_pos, GGML_KQ_MASK_PAD);
+            // window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pos, n_pos_pad);
+            window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pos_pad, n_pos_pad);
             ggml_set_name(window_mask, "window_mask");
             ggml_set_input(window_mask);
 
@@ -1616,10 +1618,10 @@ private:
     //
 
     void cb(ggml_tensor * cur0, const char * name, int il) const {
+        std::string cur_name = il >= 0 ? std::string(name) + "_" + std::to_string(il) : name;
+        ggml_set_name(cur0, cur_name.c_str());
         if (ctx->debug_graph) {
             ggml_tensor * cur = ggml_cpy(ctx0, cur0, ggml_dup_tensor(ctx0, cur0));
-            std::string cur_name = il >= 0 ? std::string(name) + "_" + std::to_string(il) : name;
-            ggml_set_name(cur, cur_name.c_str());
             ggml_set_output(cur);
             ggml_build_forward_expand(gf, cur);
             ctx->debug_print_tensors.push_back(cur);
@@ -1934,36 +1936,60 @@ private:
         ggml_tensor * q = ggml_permute(ctx0, q_cur, 0, 2, 1, 3);
         //cb(q, "q", il);
 
-        ggml_tensor * k = ggml_permute(ctx0, k_cur, 0, 2, 1, 3);
-        //cb(k, "k", il);
-
-        ggml_tensor * v = ggml_permute(ctx0, v_cur, 1, 2, 0, 3);
-        v = ggml_cont(ctx0, v);
-        //cb(k, "v", il);
-
         ggml_tensor * cur;
 
-        // TODO @ngxson : support flash attention
-        {
+        constexpr bool use_flash_attn = true;
+
+        if (!use_flash_attn) {
+            ggml_tensor * k = ggml_permute(ctx0, k_cur, 0, 2, 1, 3);
+            //cb(k, "k", il);
+
+            ggml_tensor * v = ggml_permute(ctx0, v_cur, 1, 2, 0, 3);
+            v = ggml_cont(ctx0, v);
+            //cb(k, "v", il);
+
+            // TODO @ngxson : support flash attention
+            {
+                const auto n_tokens = q->ne[1];
+                const auto n_head   = q->ne[2];
+                // const auto n_kv     = k->ne[1]; // for flash attention
+
+                ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
+                // F32 may not needed for vision encoders?
+                // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+
+                kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
+
+                ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+                cur = ggml_permute(ctx0, kqv, 0, 2, 1, 3);
+                cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
+            }
+        } else {
+            if (k_cur->type == GGML_TYPE_F32) {
+                k_cur = ggml_cast(ctx0, k_cur, GGML_TYPE_F16);
+            }
+            if (v_cur->type == GGML_TYPE_F32) {
+                v_cur = ggml_cast(ctx0, v_cur, GGML_TYPE_F16);
+            }
+
+            ggml_tensor * k = ggml_permute(ctx0, k_cur, 0, 2, 1, 3);
+            ggml_tensor * v = ggml_permute(ctx0, v_cur, 0, 2, 1, 3);
+
             const auto n_tokens = q->ne[1];
             const auto n_head   = q->ne[2];
             // const auto n_kv     = k->ne[1]; // for flash attention
 
-            ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
-            // F32 may not needed for vision encoders?
-            // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+            cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, 0.0f, 0.0f);
+            ggml_flash_attn_ext_set_prec(cur, GGML_PREC_F32);
 
-            kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
-
-            ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
-            cur = ggml_permute(ctx0, kqv, 0, 2, 1, 3);
-            cur = ggml_cont_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
+            cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*n_head, n_tokens);
         }
 
         cb(cur, "kqv_out", il);
 
         if (wo) {
             cur = ggml_mul_mat(ctx0, wo, cur);
+            cb(cur, "attn_out", il);
         }
 
         if (wo_b) {
@@ -3967,6 +3993,8 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
     const int pos_w = image_size_width  / patch_size;
     const int pos_h = image_size_height / patch_size;
 
+    fprintf(stderr, "HZX@%s: image width=%d height=%d, patch_size=%d n_patches=%d\n", __func__, image_size_width, image_size_height, patch_size, num_patches);
+
     const bool use_window_attn = hparams.n_wa_pattern > 0; // for qwen2.5vl
 
     auto get_inp_tensor = [&gf](const char * name) {
@@ -3978,6 +4006,13 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
             GGML_ABORT("Tensor %s is not an input tensor", name);
         }
         return inp;
+    };
+
+    auto set_input_f16 = [&get_inp_tensor](const char * name, std::vector<uint16_t> & values) {
+        ggml_tensor * cur = get_inp_tensor(name);
+        GGML_ASSERT(cur->type == GGML_TYPE_F16);
+        GGML_ASSERT(ggml_nelements(cur) == (int64_t)values.size());
+        ggml_backend_tensor_set(cur, values.data(), 0, ggml_nbytes(cur));
     };
 
     auto set_input_f32 = [&get_inp_tensor](const char * name, std::vector<float> & values) {
@@ -3994,6 +4029,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         ggml_backend_tensor_set(cur, values.data(), 0, ggml_nbytes(cur));
     };
 
+    auto t0 = ggml_time_ms();
     // set input pixel values
     if (!imgs.is_audio) {
         size_t nelem = 0;
@@ -4043,7 +4079,10 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         std::memcpy(inp_raw.data(), mel_inp->buf.data(), n_step * n_mel * sizeof(float));
         set_input_f32("inp_raw", inp_raw);
     }
+    auto set_input_raw_time_ms = ggml_time_ms() - t0;
+    fprintf(stderr, "HZX@%s: set_input_raw_time=%ld ms\n", __func__, set_input_raw_time_ms);
 
+    auto t1 = ggml_time_ms();
     // set input per projector
     switch (ctx->model.proj_type) {
         case PROJECTOR_TYPE_MINICPMV:
@@ -4125,7 +4164,12 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
                     const int grid_window = attn_window_size / patch_size / merge_ratio;
                     int dst = 0;
                     // [num_vision_tokens, num_vision_tokens] attention mask tensor
-                    std::vector<float> mask(pow(ipw * iph, 2), std::numeric_limits<float>::lowest());
+                    // std::vector<float> mask(pow(ipw * iph, 2), std::numeric_limits<float>::lowest());                    
+                    const auto n_vis_tokens = ipw * iph;
+                    const auto n_tokens_pad = GGML_PAD(n_vis_tokens, GGML_KQ_MASK_PAD);
+                    // std::vector<float> mask(n_vis_tokens * GGML_PAD(n_vis_tokens, GGML_KQ_MASK_PAD), std::numeric_limits<float>::lowest());
+                    std::vector<uint16_t> mask(n_tokens_pad * n_tokens_pad, 0xfc00);
+
                     int mask_row = 0;
 
                     for (int y = 0; y < ph; y += grid_window) {
@@ -4146,7 +4190,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
                             }
 
                             for (int r=0; r < win_h * win_w * merge_ratio * merge_ratio; r++) {
-                                int row_offset = mask_row * (ipw * iph);
+                                int row_offset = mask_row * n_tokens_pad;
                                 std::fill(
                                     mask.begin() + row_offset + (dst_0 * merge_ratio * merge_ratio),
                                     mask.begin() + row_offset + (dst   * merge_ratio * merge_ratio),
@@ -4158,7 +4202,8 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
 
                     set_input_i32("window_idx",     idx);
                     set_input_i32("inv_window_idx", inv_idx);
-                    set_input_f32("window_mask",    mask);
+                    // set_input_f32("window_mask",    mask);
+                    set_input_f16("window_mask",    mask);
                 } else {
                     for (int i = 0; i < ph * pw; i++) {
                         idx[i] = i;
@@ -4266,6 +4311,8 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
         default:
             GGML_ABORT("Unknown projector type");
     }
+    auto set_input_pos_time_ms = ggml_time_ms() - t1;
+    fprintf(stderr, "HZX@%s: set_input_pos_time=%ld ms\n", __func__, set_input_pos_time_ms);
 
     // ggml_backend_cpu_set_n_threads(ctx->backend_cpu, n_threads);
     ggml_backend_dev_t dev = ggml_backend_get_device(ctx->backend_cpu);

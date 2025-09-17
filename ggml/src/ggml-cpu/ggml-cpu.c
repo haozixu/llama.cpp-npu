@@ -2600,6 +2600,14 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
 #ifndef GGML_USE_OPENMP
     struct ggml_compute_state* workers = threadpool->workers;
 
+    // ggml_thread_t * thread_handles = malloc(n_threads * sizeof(ggml_thread_t));
+    // GGML_ASSERT(thread_handles);
+    static ggml_thread_t thread_handles[GGML_MAX_N_THREADS];
+    GGML_ASSERT(workers);
+    for (int i = 0; i < n_threads; i++) {
+        thread_handles[i] = workers[i].thrd;
+    }
+
     ggml_mutex_lock(&threadpool->mutex);
 
     threadpool->stop = true;
@@ -2609,13 +2617,17 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
     ggml_mutex_unlock(&threadpool->mutex);
 
     for (int j = 1; j < n_threads; j++) {
-        int32_t rc = ggml_thread_join(workers[j].thrd, NULL);
+        // fprintf(stderr, "%s: joining thread %d: %p\n", __func__, j, workers[j].thrd);
+        // int32_t rc = ggml_thread_join(workers[j].thrd, NULL);
+        int32_t rc = ggml_thread_join(thread_handles[j], NULL);
         GGML_ASSERT(rc == GGML_EXIT_SUCCESS || rc == GGML_EXIT_ABORTED);
         UNUSED(rc);
     }
 
     ggml_mutex_destroy(&threadpool->mutex);
     ggml_cond_destroy(&threadpool->cond);
+
+    // free(thread_handles);
 #endif // GGML_USE_OPENMP
 
     const size_t workers_size = sizeof(struct ggml_compute_state) * n_threads;
@@ -2879,6 +2891,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
+        // int64_t t0 = ggml_time_ms();
+
         ggml_compute_forward(&params, node);
 
         if (state->ith == 0 && cplan->abort_callback &&
@@ -2890,6 +2904,48 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+
+        // int64_t time_ms = ggml_time_ms() - t0;
+        // if (state->ith == 0) {
+        //     fprintf(stderr, "node %s took %ld ms, op %s shape %d %d %d %d\n", node->name, time_ms, ggml_op_name(node->op), node->ne[0], node->ne[1], node->ne[2], node->ne[3]);
+        // }
+
+        // if (state->ith == 0) {
+        //     float *d = (float *)node->data;
+        //     fprintf(stderr, "node %s [op %s] : %f %f %f %f\n", node->name, ggml_op_name(node->op),
+        //             d[0], d[1], d[2], d[3]);
+        // }
+
+        // dump_logic
+        if (state->ith == 0 && strstr(node->name, "ffn_out_")) {
+            static char path[128];
+            snprintf(path, sizeof(path), "cpu-dump/%s.bin", node->name);
+
+            FILE * f = fopen(path, "wb");
+            GGML_ASSERT(f);
+            fwrite(node->data, ggml_nbytes(node), 1, f);
+            fclose(f);
+        }
+
+        // // dynamic interference
+        // if (state->ith == 0 && strstr(node->name, "ffn_out_") && node->ne[0] == 1280) {
+        //     printf("manual fix channel 849...\n");
+        //     float *d = (float *) node->data;
+            
+        //     float sum = 0.0f;
+        //     // compute the mean value of channel 849
+        //     for (int i = 0; i < ggml_nrows(node); i++)
+        //         sum += d[i * node->ne[0] + 849];
+        //     float mean = sum / ggml_nrows(node);
+
+        //     // manually set massive outliers in channel 849 to the mean value
+        //     for (int i = 0; i < ggml_nrows(node); i++) {
+        //         int idx = i * node->ne[0] + 849;
+        //         if (fabsf(d[idx]) > 100.0f) {
+        //             d[idx] = mean;
+        //         }
+        //     }
+        // }
     }
 
     ggml_barrier(state->threadpool);
