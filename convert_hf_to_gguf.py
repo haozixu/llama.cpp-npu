@@ -56,6 +56,74 @@ except ImportError:
 
 logger = logging.getLogger("hf-to-gguf")
 
+import struct
+
+QK8_0 = 32
+# ggml_half (FP16) 的字节大小
+GGML_HALF_SIZE = 2
+# block_q8_0 结构体的总大小 (2 + 32 = 34 字节)
+BLOCK_Q8_0_SIZE = GGML_HALF_SIZE + QK8_0
+
+def repack_linear_weight_for_hmx(data: torch.Tensor) -> torch.Tensor:
+    assert data.ndim == 2, f"Input tensor must be 2D, got shape {data.shape}."
+
+    n, k = data.shape
+    assert n % 32 == 0 and k % 32 == 0, f"Input tensor shape {data.shape} must be divisible by 32 in both dimensions."
+
+    n_chunks, k_chunks = n // 32, k // 32
+    x = data.view(n_chunks, 32, k_chunks, 32)
+    x = x.permute(0, 2, 1, 3).contiguous() # shape: [n_chunks, k_chunks, 32, 32]
+    y = x.view(n_chunks, k_chunks, 32, 16, 2).permute(0, 1, 3, 2, 4).contiguous()
+    return y.view(n, k)
+
+
+def repack_q8_0_super_block_hvx_bytes(src_bytes: bytes) -> bytes:
+    """
+    【核心函数】将 q8_0 类型的量化块（bytes）重新打包为 HVX 友好的格式。
+    这个函数处理原始的 bytes 输入和输出。
+
+    Args:
+        src_bytes: 原始的二进制数据，由一系列 block_q8_0 结构组成。
+
+    Returns:
+        重新打包后的二进制数据 (bytes)。
+    """
+    # 一个超级块由 8 个 block_q8_0 组成
+    super_block_size = BLOCK_Q8_0_SIZE * 8  # 34 * 8 = 272 字节
+
+    if len(src_bytes) % super_block_size != 0:
+        raise ValueError(f"输入数据的大小 ({len(src_bytes)}) 必须是超级块大小 ({super_block_size} 字节) 的整数倍。")
+
+    # 计算有多少个超级块
+    num_super_blocks = len(src_bytes) // super_block_size
+    
+    # 用于存储最终结果的列表
+    output_chunks = []
+
+    # 定义解包格式
+    block_format = f"<e{QK8_0}b"  # '<' 小端, 'e' float16, 'b' int8
+    
+    for i in range(num_super_blocks):
+        scales = []
+        quants_repacked = []
+        
+        super_block_offset = i * super_block_size
+
+        # 1. 解包原始的 8 个 block_q8_0
+        for j in range(8):
+            block_offset = super_block_offset + j * BLOCK_Q8_0_SIZE
+            unpacked_data = struct.unpack_from(block_format, src_bytes, block_offset)
+            scales.append(unpacked_data[0])
+            quants_repacked.extend(unpacked_data[1:])
+
+        # 2. 写入重新打包的数据
+        packed_scales = struct.pack(f"<8e", *scales)
+        output_chunks.append(packed_scales)
+
+        packed_quants = struct.pack(f"<256b", *quants_repacked)
+        output_chunks.append(packed_quants)
+
+    return b"".join(output_chunks)
 
 ###### MODEL DEFINITIONS ######
 
@@ -605,6 +673,14 @@ class ModelBase:
 
                 try:
                     data = gguf.quants.quantize(data, data_qtype)
+
+                    if os.getenv("REPACK_FOR_HVX") is not None and data_qtype == gguf.GGMLQuantizationType.Q8_0:
+                        # Repack the data to HVX-friendly format
+                        logger.warning(f"Repacking Q8_0 data for HVX... {name}")
+                        shape = data.shape
+                        repacked_bytes = repack_q8_0_super_block_hvx_bytes(data.tobytes())
+                        data = np.frombuffer(repacked_bytes, dtype=np.uint8).reshape(shape)
+                        
                 except gguf.QuantError as e:
                     logger.warning("%s, %s", e, "falling back to F16")
                     data_qtype = gguf.GGMLQuantizationType.F16
@@ -3643,13 +3719,29 @@ class Qwen2VLModel(TextModel):
             self._set_vocab_gpt2()
 
     def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
-        del bid  # unused
         if name.startswith("thinker."):
             name = name.replace("thinker.", "")
         if name.startswith("visual") or name.startswith("audio") or \
                 name.startswith("talker") or name.startswith("token2wav"):
             # skip multimodal tensors
             return []
+
+        new_name = self.map_tensor_name(name)
+        is_permute_candidate = any(self.match_model_tensor_name(new_name, key, bid) for key in [
+            gguf.MODEL_TENSOR.ATTN_Q,
+            gguf.MODEL_TENSOR.ATTN_K,
+            gguf.MODEL_TENSOR.ATTN_V,
+            gguf.MODEL_TENSOR.ATTN_OUT,
+            gguf.MODEL_TENSOR.FFN_UP,
+            gguf.MODEL_TENSOR.FFN_DOWN,
+            gguf.MODEL_TENSOR.FFN_GATE,
+        ])
+
+        if os.getenv("REPACK_FOR_HMX") is not None and is_permute_candidate:
+            # repack linear weights for HMX
+            data_torch = repack_linear_weight_for_hmx(data_torch)
+            logger.warning(f"Repacking tensor {name} for HMX...")
+
         return [(self.map_tensor_name(name), data_torch)]
 
 
@@ -3713,6 +3805,14 @@ class Qwen2VLVisionModel(MmprojModel):
                 wq = data_torch[:c]
                 wk = data_torch[c: c * 2]
                 wv = data_torch[c * 2:]
+
+                if os.getenv("REPACK_FOR_HMX") is not None and data_torch.ndim == 2:
+                    wq = repack_linear_weight_for_hmx(wq)
+                    wk = repack_linear_weight_for_hmx(wk)
+                    wv = repack_linear_weight_for_hmx(wv)
+
+                    logger.warning(f"Repacking tensor {name} for HMX...")
+
                 return [
                     (self.map_tensor_name(name.replace("qkv", "q")), wq),
                     (self.map_tensor_name(name.replace("qkv", "k")), wk),
@@ -3728,6 +3828,40 @@ class Qwen2VLVisionModel(MmprojModel):
                     (gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.V_ENC_EMBD_PATCH] + ".weight.1", data_torch[:, :, 1, ...]),
                 ]
             else:
+                device = data_torch.device
+                if data_torch.ndim == 2:
+                    n, k = data_torch.shape
+                    n0, k0 = n, k
+                    if k % 32 != 0:
+                        k_new = (k // 32 + 1) * 32
+                        k_pad = k_new - k
+                        pad_data = torch.zeros(n, k_pad, dtype=data_torch.dtype, device=device)
+                        data_torch = torch.cat((data_torch, pad_data), dim=1)
+                        k = k_new
+                    if n % 32 != 0:
+                        n_new = (n // 32 + 1) * 32
+                        n_pad = n_new - n
+                        pad_data = torch.zeros(n_pad, k, dtype=data_torch.dtype, device=device)
+                        data_torch = torch.cat((data_torch, pad_data), dim=0)
+                        n = n_new
+
+                    if (n0, k0) != (n, k):
+                        logger.warning(f"Padding tensor {name} from ({n0}, {k0}) to ({n}, {k})")
+                    
+                    if os.getenv("REPACK_FOR_HMX") is not None:
+                        data_torch = repack_linear_weight_for_hmx(data_torch)
+
+                        logger.warning(f"Repacking tensor {name} for HMX...")
+                
+                if data_torch.ndim == 1:
+                    n = data_torch.shape[0]
+                    if n % 32 != 0:
+                        n_new = (n // 32 + 1) * 32
+                        n_pad = n_new - n
+                        pad_data = torch.zeros(n_pad, dtype=data_torch.dtype, device=device)
+                        data_torch = torch.cat((data_torch, pad_data), dim=0)
+                        logger.warning(f"Padding tensor {name} from {n} to {n_new}")
+                
                 return [(self.map_tensor_name(name), data_torch)]
         return [] # skip other tensors
 

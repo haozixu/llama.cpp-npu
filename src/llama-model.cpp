@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cfloat>
+#include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <functional>

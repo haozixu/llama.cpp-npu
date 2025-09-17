@@ -480,7 +480,7 @@ struct mtmd_tokenizer {
     }
 
     void add_text(const std::string & txt, bool parse_special) {
-        LOG_DBG("%s: %s\n", __func__, txt.c_str());
+        LOG_INF("%s: %s\n", __func__, txt.c_str());
         auto tokens = mtmd_tokenize_text_internal(vocab, txt, /* add_special */ false, parse_special);
         add_text(tokens);
     }
@@ -834,6 +834,10 @@ int32_t mtmd_encode(mtmd_context * ctx, const mtmd_image_tokens * image_tokens) 
 
 float * mtmd_get_output_embd(mtmd_context * ctx) {
     return ctx->image_embd_v.data();
+}
+
+std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx) {
+    return ctx->image_embd_v;
 }
 
 bool mtmd_decode_use_non_causal(mtmd_context * ctx) {

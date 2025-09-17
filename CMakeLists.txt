@@ -276,3 +276,11 @@ configure_file(cmake/llama.pc.in
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/llama.pc"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+message(STATUS "Final CXX flags for release: ${CMAKE_CXX_FLAGS_RELEASE}")
+message(STATUS "Final CXX flags for debug: ${CMAKE_CXX_FLAGS_DEBUG}")
+message(STATUS "Final CXX flags: ${CMAKE_CXX_FLAGS}")
+
+message(STATUS "Final C flags for release: ${CMAKE_C_FLAGS_RELEASE}")
+message(STATUS "Final C flags for debug: ${CMAKE_C_FLAGS_DEBUG}")
+message(STATUS "Final C flags: ${CMAKE_C_FLAGS}")
