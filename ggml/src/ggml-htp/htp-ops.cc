@@ -107,8 +107,6 @@ bool htp_ops_support_op(const struct ggml_tensor * dst) {
             }
         case GGML_OP_FLASH_ATTN_EXT:
             {
-                return false;
-
                 float scale         = *reinterpret_cast<const float *>(&dst->op_params[0]);
                 float max_bias      = *reinterpret_cast<const float *>(&dst->op_params[1]);
                 float logit_softcap = *reinterpret_cast<const float *>(&dst->op_params[2]);

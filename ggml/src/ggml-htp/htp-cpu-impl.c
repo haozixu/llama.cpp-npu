@@ -2,14 +2,14 @@
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
 #include "htp-ops.h"
-#include "rpcmem_mapper.h"
+// #include "rpcmem_mapper.h"
 
-#include "../ggml-cpu/ggml-cpu-traits.h"
+#include "../ggml-cpu/traits.h"
 #include "../ggml-cpu/ggml-cpu-impl.h"
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
 #include "ggml-quants.h"
-#include "../ggml-cpu/ggml-cpu-quants.h"
+#include "../ggml-cpu/quants.h"
 #include "ggml-threading.h"
 #include "ggml.h"
 
@@ -11918,6 +11918,11 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_add(params, tensor);
             } break;
+        case GGML_OP_ADD_ID:
+            {
+                GGML_ASSERT(false && "use implementation from ggml-cpu/ops.h");
+                // ggml_compute_forward_add_id(params, tensor);
+            } break;
         case GGML_OP_ADD1:
             {
                 ggml_compute_forward_add1(params, tensor);
@@ -12075,6 +12080,14 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_get_rows_back(params, tensor);
             } break;
+        case GGML_OP_SET_ROWS:
+            {
+                // from ggml-cpu/ops.h
+                void ggml_compute_forward_set_rows(
+                        const struct ggml_compute_params * params,
+                        struct ggml_tensor * dst);
+                ggml_compute_forward_set_rows(params, tensor);
+            } break;
         case GGML_OP_DIAG:
             {
                 ggml_compute_forward_diag(params, tensor);
@@ -12119,6 +12132,12 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             {
                 ggml_compute_forward_im2col_back_f32(params, tensor);
             } break;
+        case GGML_OP_IM2COL_3D:
+        case GGML_OP_CONV_2D:
+        case GGML_OP_CONV_3D:
+            {
+                GGML_ASSERT(false && "use implementation from ggml-cpu/ops.h");
+            } break;
         case GGML_OP_CONV_2D_DW:
             {
                 GGML_ASSERT(false && "not implemented");
@@ -12151,6 +12170,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_PAD_REFLECT_1D:
             {
                 ggml_compute_forward_pad_reflect_1d(params, tensor);
+            } break;
+        case GGML_OP_ROLL:
+            {
+                GGML_ASSERT(false && "use implementation from ggml-cpu/ops.h");
             } break;
         case GGML_OP_ARANGE:
             {
@@ -12283,6 +12306,11 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
                 ggml_compute_forward_map_custom3(params, tensor);
             }
             break;
+        case GGML_OP_CUSTOM:
+            {
+                GGML_ASSERT(false && "use implementation from ggml-cpu/ops.h");
+            }
+            break;
         case GGML_OP_CROSS_ENTROPY_LOSS:
             {
                 ggml_compute_forward_cross_entropy_loss(params, tensor);
@@ -12296,6 +12324,20 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_OPT_STEP_ADAMW:
             {
                 ggml_compute_forward_opt_step_adamw(params, tensor);
+            }
+            break;
+        case GGML_OP_OPT_STEP_SGD:
+            {
+                GGML_ASSERT(false && "use implementation from ggml-cpu/ops.h");
+            }
+            break;
+        case GGML_OP_GLU:
+            {
+                // from ggml-cpu/ops.h
+                void ggml_compute_forward_glu(
+                        const struct ggml_compute_params * params,
+                        struct ggml_tensor * dst);
+                ggml_compute_forward_glu(params, tensor);
             }
             break;
         case GGML_OP_NONE:
@@ -12643,6 +12685,8 @@ static void ggml_threadpool_resume_locked(struct ggml_threadpool * threadpool) {
 // }
 
 static thread_ret_t ggml_graph_compute_thread(void * data) {
+    bool enable_htp_profile = getenv("HTP_PROFILE") != NULL;
+
     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
     struct ggml_threadpool    * tp    = state->threadpool;
 
@@ -12692,7 +12736,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         // }
 
         int64_t elapsed_time = ggml_time_us() - t1;
-        if (state->ith == 0) {
+        if (enable_htp_profile && state->ith == 0) {
             fprintf(stderr, "node %s, op %s, shape (%ld, %ld, %ld, %ld), %ld us", node->name, ggml_op_name(node->op), node->ne[0], node->ne[1], node->ne[2], node->ne[3], elapsed_time);
             if (htp_ops_support_op(node)) {
                 fprintf(stderr, " on NPU\n");
@@ -12723,7 +12767,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     }
 
     int64_t elapsed_us = ggml_time_us() - t0;
-    if (state->ith == 0) {
+    if (enable_htp_profile && state->ith == 0) {
         fprintf(stderr, "HTP: total %ld us, CPU %ld us, NPU %ld us\n", elapsed_us, cpu_us, npu_us);
     }
     return 0;

@@ -306,15 +306,15 @@ int32_t mtmd_helper_eval_chunk_single(mtmd_context * ctx,
 
         float * embd = mtmd_get_output_embd(ctx);
 
-        {
-            std::vector<float> & embd_v = mtmd_get_output_embd_vector(ctx);
+        // {
+        //     std::vector<float> & embd_v = mtmd_get_output_embd_vector(ctx);
 
-            FILE * fp = fopen("embd.bin", "wb");
-            GGML_ASSERT(fp != nullptr && "failed to open embd.bin for writing");
-            size_t n_write = fwrite(embd, sizeof(float), embd_v.size(), fp);
-            fclose(fp);
-            printf("Wrote %zu floats to embd.bin\n", n_write);
-        }
+        //     FILE * fp = fopen("embd.bin", "wb");
+        //     GGML_ASSERT(fp != nullptr && "failed to open embd.bin for writing");
+        //     size_t n_write = fwrite(embd, sizeof(float), embd_v.size(), fp);
+        //     fclose(fp);
+        //     printf("Wrote %zu floats to embd.bin\n", n_write);
+        // }
 
         ret = mtmd_helper_decode_image_chunk(ctx, lctx, chunk, embd, n_past, seq_id, n_batch, new_n_past);
         if (ret != 0) {
