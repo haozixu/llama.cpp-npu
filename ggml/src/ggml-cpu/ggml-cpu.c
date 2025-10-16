@@ -2926,15 +2926,15 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         // }
 
         // dump_logic
-        if (state->ith == 0 && strstr(node->name, "ffn_out_")) {
-            static char path[128];
-            snprintf(path, sizeof(path), "cpu-dump/%s.bin", node->name);
+        // if (state->ith == 0 && strstr(node->name, "ffn_out_")) {
+        //     static char path[128];
+        //     snprintf(path, sizeof(path), "cpu-dump/%s.bin", node->name);
 
-            FILE * f = fopen(path, "wb");
-            GGML_ASSERT(f);
-            fwrite(node->data, ggml_nbytes(node), 1, f);
-            fclose(f);
-        }
+        //     FILE * f = fopen(path, "wb");
+        //     GGML_ASSERT(f);
+        //     fwrite(node->data, ggml_nbytes(node), 1, f);
+        //     fclose(f);
+        // }
 
         // // dynamic interference
         // if (state->ith == 0 && strstr(node->name, "ffn_out_") && node->ne[0] == 1280) {
