@@ -3799,6 +3799,25 @@ class Qwen3Model(Qwen2Model):
 
         super().set_vocab()
 
+    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
+        new_name = self.map_tensor_name(name)
+        is_permute_candidate = any(self.match_model_tensor_name(new_name, key, bid) for key in [
+            gguf.MODEL_TENSOR.ATTN_Q,
+            gguf.MODEL_TENSOR.ATTN_K,
+            gguf.MODEL_TENSOR.ATTN_V,
+            gguf.MODEL_TENSOR.ATTN_OUT,
+            gguf.MODEL_TENSOR.FFN_UP,
+            gguf.MODEL_TENSOR.FFN_DOWN,
+            gguf.MODEL_TENSOR.FFN_GATE,
+        ])
+
+        if os.getenv("REPACK_FOR_HMX") is not None and is_permute_candidate:
+            # repack linear weights for HMX
+            data_torch = repack_linear_weight_for_hmx(data_torch)
+            logger.warning(f"Repacking tensor {name} for HMX...")
+        
+        return [(new_name, data_torch)]
+
 
 @ModelBase.register("Qwen3MoeForCausalLM")
 class Qwen3MoeModel(Qwen2MoeModel):

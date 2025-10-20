@@ -251,6 +251,12 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, ggml_type new_t
             else if (ftype == LLAMA_FTYPE_MOSTLY_TQ1_0 || ftype == LLAMA_FTYPE_MOSTLY_TQ2_0) {
                 new_type = GGML_TYPE_Q4_K;
             }
+            // custom mixed quantization types: use Q6_K for now
+            else if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_F16 ||
+                     ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0 ||
+                     ftype == LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0) {
+                new_type = GGML_TYPE_Q6_K;
+            }
         }
     } else if (ftype == LLAMA_FTYPE_MOSTLY_IQ2_XXS || ftype == LLAMA_FTYPE_MOSTLY_IQ2_XS || ftype == LLAMA_FTYPE_MOSTLY_IQ1_S ||
                ftype == LLAMA_FTYPE_MOSTLY_IQ2_S || ftype == LLAMA_FTYPE_MOSTLY_IQ2_M    || ftype == LLAMA_FTYPE_MOSTLY_IQ1_M) {
@@ -302,6 +308,14 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, ggml_type new_t
         else if ((ftype == LLAMA_FTYPE_MOSTLY_Q4_K_M || ftype == LLAMA_FTYPE_MOSTLY_Q5_K_M) &&
                 use_more_bits(qs.i_attention_wv, qs.n_attention_wv)) new_type = GGML_TYPE_Q6_K;
         else if (ftype == LLAMA_FTYPE_MOSTLY_Q4_K_S && qs.i_attention_wv < 4) new_type = GGML_TYPE_Q5_K;
+        else if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_F16) {
+            new_type = GGML_TYPE_F16;
+        }
+        else if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0 ||
+                 ftype == LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0) {
+            new_type = GGML_TYPE_Q8_0;
+        }
+
         if (qs.model.type == LLM_TYPE_70B) {
             // In the 70B model we have 8 heads sharing the same attn_v weights. As a result, the attn_v.weight tensor is
             // 8x smaller compared to attn_q.weight. Hence, we can get a nice boost in quantization accuracy with
@@ -376,6 +390,13 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, ggml_type new_t
             // We only do it when an imatrix is provided because a) we want to make sure that one can always get the
             // same quantization as before imatrix stuff, and b) Q4_1/Q5_1 do go crazy on ffn_down without an imatrix.
             new_type = ftype == LLAMA_FTYPE_MOSTLY_Q4_0 ? GGML_TYPE_Q4_1 : GGML_TYPE_Q5_1;
+        }
+        else if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_F16) {
+            new_type = GGML_TYPE_F16;
+        }
+        else if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0 ||
+                 ftype == LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0) {
+            new_type = GGML_TYPE_Q8_0;
         }
         ++qs.i_ffn_down;
     } else if (name.find("attn_output.weight") != std::string::npos) {
@@ -530,6 +551,14 @@ static size_t llama_tensor_quantize_impl(enum ggml_type new_type, const float * 
     return new_size;
 }
 
+extern "C" {
+
+void repack_q4_0_super_block_hvx(const void * src, void * dst, size_t size);
+void repack_q8_0_super_block_hvx(const void * src, void * dst, size_t size);
+void repack_iq4_nl_super_block_hvx(const void * src, void * dst, size_t size);
+
+}
+
 static void llama_model_quantize_impl(const std::string & fname_inp, const std::string & fname_out, const llama_model_quantize_params * params) {
     ggml_type default_type;
     llama_ftype ftype = params->ftype;
@@ -571,9 +600,16 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         case LLAMA_FTYPE_MOSTLY_IQ4_XS:  default_type = GGML_TYPE_IQ4_XS;  break;
         case LLAMA_FTYPE_MOSTLY_IQ3_S:   default_type = GGML_TYPE_IQ3_S;   break;
         case LLAMA_FTYPE_MOSTLY_IQ3_M:   default_type = GGML_TYPE_IQ3_S;   break;
+    
+        // custom mixed quants
+        case LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_F16:    default_type = GGML_TYPE_Q4_0;   break;
+        case LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0:   default_type = GGML_TYPE_Q4_0;   break;
+        case LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0: default_type = GGML_TYPE_IQ4_NL; break;
 
         default: throw std::runtime_error(format("invalid output file type %d\n", ftype));
     }
+
+    const bool repack_for_hvx = getenv("REPACK_FOR_HVX") != nullptr;
 
     int nthread = params->nthread;
 
@@ -1022,6 +1058,22 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 #endif
             }
             LLAMA_LOG_INFO("size = %8.2f MiB -> %8.2f MiB\n", ggml_nbytes(tensor)/1024.0/1024.0, new_size/1024.0/1024.0);
+        
+            // NOTE(hzx): reorder 8 block_q4_0 into a super block for HTP backend's HVX dequantize implementation
+            if (repack_for_hvx) {
+                if ((ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_F16 || ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0) 
+                    && new_type == GGML_TYPE_Q4_0) {
+                    repack_q4_0_super_block_hvx(new_data, new_data, new_size);
+                }
+                if ((ftype == LLAMA_FTYPE_MOSTLY_MIXED_Q4_0_Q8_0 || ftype == LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0) 
+                    && new_type == GGML_TYPE_Q8_0 
+                    && name != "token_embd.weight" && name != "output.weight") {
+                    repack_q8_0_super_block_hvx(new_data, new_data, new_size);
+                }
+                if (ftype == LLAMA_FTYPE_MOSTLY_MIXED_IQ4_NL_Q8_0 && new_type == GGML_TYPE_IQ4_NL) {
+                    repack_iq4_nl_super_block_hvx(new_data, new_data, new_size);
+                }
+            }
         }
         total_size_org += ggml_nbytes(tensor);
         total_size_new += new_size;
