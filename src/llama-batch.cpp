@@ -224,6 +224,7 @@ bool llama_batch_allocr::init(
             /*.seq_idx      =*/ this->seq_idx.data(),
             /*.output       =*/ batch.logits,
             /*.data         =*/ {},
+            /*.token_kv_pos =*/ {},
         };
 
         ubatch_print(ubatch, debug);
@@ -256,6 +257,7 @@ bool llama_batch_allocr::init(
             continue;
         }
 
+        /*
         const llama_pos p0 = memory ? memory->seq_pos_max(s) : -1;
 
         if (p0 >= 0) {
@@ -286,6 +288,7 @@ bool llama_batch_allocr::init(
                 return false;
             }
         }
+        */
 
         if (seq_pos_max(s) - seq_pos_min(s) + 1 > (int) seq_pos[s].size()) {
             LLAMA_LOG_ERROR("%s: sequence %d positions are not continuous\n", __func__, s);
@@ -399,6 +402,7 @@ llama_ubatch llama_batch_allocr::ubatch_reserve(uint32_t n_seq_tokens, uint32_t 
         /*.seq_idx      =*/ udata->seq_idx.data(),
         /*.output       =*/ udata->output.data(),
         /*.data         =*/ std::move(udata),
+        /*.token_kv_pos =*/ {},
     };
 
     return res;
@@ -720,6 +724,7 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
         /*.seq_idx      =*/ udata->seq_idx.data(),
         /*.output       =*/ udata->output.data(),
         /*.data         =*/ std::move(udata),
+        /*.token_kv_pos =*/ {},
     };
 
     if (debug > 0) {

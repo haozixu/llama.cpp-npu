@@ -870,6 +870,9 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 
     assert(ubatch.n_tokens == sinfo.n_stream()*sinfo.size());
 
+    ubatch.token_kv_pos.clear();
+    ubatch.token_kv_pos.resize(ubatch.n_tokens, -1);
+
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         for (uint32_t ii = 0; ii < sinfo.size(); ++ii) {
             const uint32_t i = s*sinfo.size() + ii;
@@ -890,6 +893,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
             }
 
             cells.pos_set(idx, ubatch.pos[i]);
+            ubatch.token_kv_pos[i] = int32_t(idx);
 
             for (int32_t s = 0; s < ubatch.n_seq_id[i]; s++) {
                 cells.seq_add(idx, ubatch.seq_id[i][s]);
@@ -1210,6 +1214,13 @@ void llama_kv_cache::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * u
 
     std::fill(data, data + ggml_nelements(dst), -INFINITY);
 
+    std::vector<int32_t> kv_to_batch_pos(n_kv, -1);
+    for (int i = 0; i < (int) ubatch->token_kv_pos.size(); ++i) {
+        if (ubatch->token_kv_pos[i] >= 0) {
+            kv_to_batch_pos[ubatch->token_kv_pos[i]] = i;
+        }
+    }
+
     // Use only the previous KV cells of the correct sequence for each token of the ubatch.
     // It's assumed that if a token in the batch has multiple sequences, they are equivalent.
     // Example with a cache of 10 tokens, 2 tokens populated in cache and 3 tokens in batch:
@@ -1249,7 +1260,10 @@ void llama_kv_cache::set_input_kq_mask(ggml_tensor * dst, const llama_ubatch * u
                     const llama_pos p0 = cells.pos_get(j);
 
                     // mask future tokens
-                    if (causal_attn && p0 > p1) {
+                    // if (causal_attn && p0 > p1) {
+                    //     continue;
+                    // }
+                    if (causal_attn && kv_to_batch_pos[j] >= 0 && kv_to_batch_pos[j] > (int32_t)i) {
                         continue;
                     }
 

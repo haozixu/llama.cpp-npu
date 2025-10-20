@@ -708,7 +708,7 @@ struct clip_graph {
             ggml_set_input(inv_window_idx);
             // mask for window attention
             const auto n_pos_pad = GGML_PAD(n_pos, GGML_KQ_MASK_PAD);
-            // window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pos, n_pos_pad);
+            // window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_pos, n_pos); // for non-FA
             window_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pos_pad, n_pos_pad);
             ggml_set_name(window_mask, "window_mask");
             ggml_set_input(window_mask);
@@ -4164,7 +4164,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
                     const int grid_window = attn_window_size / patch_size / merge_ratio;
                     int dst = 0;
                     // [num_vision_tokens, num_vision_tokens] attention mask tensor
-                    // std::vector<float> mask(pow(ipw * iph, 2), std::numeric_limits<float>::lowest());                    
+                    // std::vector<float> mask(pow(ipw * iph, 2), std::numeric_limits<float>::lowest()); // for non-FA
                     const auto n_vis_tokens = ipw * iph;
                     const auto n_tokens_pad = GGML_PAD(n_vis_tokens, GGML_KQ_MASK_PAD);
                     // std::vector<float> mask(n_vis_tokens * GGML_PAD(n_vis_tokens, GGML_KQ_MASK_PAD), std::numeric_limits<float>::lowest());
@@ -4191,6 +4191,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
 
                             for (int r=0; r < win_h * win_w * merge_ratio * merge_ratio; r++) {
                                 int row_offset = mask_row * n_tokens_pad;
+                                // int row_offset = mask_row * n_vis_tokens; // for non-FA
                                 std::fill(
                                     mask.begin() + row_offset + (dst_0 * merge_ratio * merge_ratio),
                                     mask.begin() + row_offset + (dst   * merge_ratio * merge_ratio),
@@ -4202,7 +4203,7 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
 
                     set_input_i32("window_idx",     idx);
                     set_input_i32("inv_window_idx", inv_idx);
-                    // set_input_f32("window_mask",    mask);
+                    // set_input_f32("window_mask",    mask); // for non-FA
                     set_input_f16("window_mask",    mask);
                 } else {
                     for (int i = 0; i < ph * pw; i++) {

@@ -806,6 +806,8 @@ float * mtmd_get_output_embd(mtmd_context * ctx) {
     return ctx->image_embd_v.data();
 }
 
+std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx);
+
 std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx) {
     return ctx->image_embd_v;
 }
@@ -1029,7 +1031,8 @@ const char * mtmd_image_tokens_get_id(const mtmd_image_tokens * image_tokens) {
 
 llama_pos mtmd_image_tokens_get_n_pos(const mtmd_image_tokens * image_tokens) {
     if (image_tokens->use_mrope_pos) {
-        return 1; // for M-RoPE, the whole image is 1 in temporal dimension
+        // return 1; // for M-RoPE, the whole image is 1 in temporal dimension
+        return std::max(image_tokens->nx, image_tokens->ny); // assume not video
     }
     return image_tokens->n_tokens();
 }
