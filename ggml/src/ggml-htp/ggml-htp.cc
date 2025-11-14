@@ -288,6 +288,7 @@ static struct ggml_backend_i htp_backend_i = {
     /* .graph_compute           = */ ggml_backend_htp_graph_compute,
     /* .event_record            = */ nullptr,
     /* .event_wait              = */ nullptr,
+    /* .graph_optimize          = */ nullptr,
 };
 
 static ggml_guid_t ggml_backend_htp_guid(void) {
