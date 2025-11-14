@@ -836,6 +836,8 @@ float * mtmd_get_output_embd(mtmd_context * ctx) {
     return ctx->image_embd_v.data();
 }
 
+std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx);
+
 std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx) {
     return ctx->image_embd_v;
 }

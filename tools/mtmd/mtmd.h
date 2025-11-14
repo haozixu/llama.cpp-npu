@@ -215,8 +215,6 @@ MTMD_API int32_t mtmd_encode_chunk(mtmd_context * ctx,
 // llama_model_n_embd(model) * mtmd_input_chunk_get_n_tokens(chunk) * sizeof(float)
 MTMD_API float * mtmd_get_output_embd(mtmd_context * ctx);
 
-std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx);
-
 /////////////////////////////////////////
 
 // test function, to be used in test-mtmd-c-api.c
@@ -297,6 +295,8 @@ struct input_chunks {
         return mtmd_input_chunks_get(ptr.get(), idx);
     }
 };
+
+std::vector<float> & mtmd_get_output_embd_vector(mtmd_context * ctx);
 
 } // namespace mtmd
 
