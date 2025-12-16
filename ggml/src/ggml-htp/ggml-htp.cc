@@ -117,7 +117,14 @@ static void * ggml_backend_htp_buffer_get_base(ggml_backend_buffer_t buffer) {
 }
 
 static void ggml_backend_htp_buffer_free_buffer(ggml_backend_buffer_t buffer) {
-    rpcmem_free(buffer->context);
+    // NOTE(hzx): This is a temporary workaround
+    // In a correct implementation, we should destroy all mappings (NPU side) associated with this buffer before freeint it
+    // Currently, we do not track the mappings of buffers and free them completely;
+    //   this may lead to stale mappings in sequences of free-then-alloc operations, causing subsequent mapping errors.
+    // As a workaround, we choose to do nothing when freeing the buffer,
+    //   leaving rpcmem to be handled uniformly when the process exits.
+
+    // rpcmem_free(buffer->context);
 }
 
 static void ggml_backend_htp_buffer_memset_tensor(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor,
@@ -178,7 +185,9 @@ static ggml_backend_buffer_t ggml_backend_htp_buffer_type_alloc_buffer(ggml_back
     void * data = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_FLAG_UNCACHED, size);
     GGML_ASSERT(data);
 
-    fprintf(stderr, "RPCMEM alloc size = %.5f MiB\n", size / 1024.0 / 1024.0);
+    int fd = rpcmem_to_fd(data);
+
+    fprintf(stderr, "RPCMEM alloc size = %.5f MiB, ptr %p, fd %d\n", size / 1024.0 / 1024.0, data, fd);
 
     return ggml_backend_buffer_init(buft, ggml_backend_htp_buffer_i, data, size);
 }

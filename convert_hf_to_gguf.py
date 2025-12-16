@@ -4338,6 +4338,11 @@ class Qwen3VLVisionModel(MmprojModel):
             else:
                 raise ValueError(f"Unexpected deepstack tensor: {name}")
 
+            if os.getenv("REPACK_FOR_HMX") is not None and data_torch.ndim == 2:
+                data_torch = repack_linear_weight_for_hmx(data_torch)
+
+                logger.warning(f"Repacking tensor {name} for HMX...")
+
             new_name = self.format_tensor_name(tensor_type, idx, suffix=f".{suffix}")
             return [(new_name, data_torch)]
 
@@ -4359,6 +4364,12 @@ class Qwen3VLVisionModel(MmprojModel):
                 new_name = self.format_tensor_name(gguf.MODEL_TENSOR.V_POST_NORM, suffix=f".{suffix.split('.', 1)[1]}")
             else:
                 raise ValueError(f"Unexpected merger tensor: {name}")
+
+            if os.getenv("REPACK_FOR_HMX") is not None and data_torch.ndim == 2:
+                data_torch = repack_linear_weight_for_hmx(data_torch)
+
+                logger.warning(f"Repacking tensor {name} for HMX...")
+                
             return [(new_name, data_torch)]
 
         if name == "visual.patch_embed.proj.weight":
@@ -4377,6 +4388,12 @@ class Qwen3VLVisionModel(MmprojModel):
             return [(gguf.TENSOR_NAMES[gguf.MODEL_TENSOR.V_ENC_EMBD_PATCH] + ".bias", data_torch)]
 
         if name.startswith("visual."):
+            if os.getenv("REPACK_FOR_HMX") is not None and data_torch.ndim == 2 and \
+                "pos_embed" not in name: # skip pos_embed manually
+                data_torch = repack_linear_weight_for_hmx(data_torch)
+
+                logger.warning(f"Repacking tensor {name} for HMX...")
+
             return [(self.map_tensor_name(name), data_torch)]
 
         # Fall back to parent class for other tensors
@@ -4414,6 +4431,7 @@ class Qwen3VLTextModel(Qwen3Model):
         if name.startswith("model.visual."):
             return []
 
+        name = name.replace("model.language_model.", "model.")
         return super().modify_tensors(data_torch, name, bid)
 
 

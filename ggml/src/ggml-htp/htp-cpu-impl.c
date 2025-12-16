@@ -8681,6 +8681,8 @@ static void ggml_compute_forward_clamp(
 
 // ggml_compute_forward_rope
 
+// NOTE(hzx): code here is superseded by the newer implementation in ggml-cpu
+/*
 static float rope_yarn_ramp(const float low, const float high, const int i0) {
     const float y = (i0 / 2 - low) / MAX(0.001f, high - low);
     return 1 - MIN(1, MAX(0, y));
@@ -9194,6 +9196,7 @@ static void ggml_compute_forward_rope_back(
             }
     }
 }
+*/
 
 // ggml_compute_forward_conv_transpose_1d
 
@@ -10417,7 +10420,7 @@ static void ggml_compute_forward_flash_attn_ext_f16(
     GGML_ASSERT(q_to_vec_dot && "fattn: unsupported K-type");
     GGML_ASSERT(v_to_float   && "fattn: unsupported V-type");
 
-    printf("xxxx  FA mask->nb[1] = %ld\n", mask ? mask->nb[1] : -1);
+    // printf("xxxx  FA mask->nb[1] = %ld\n", mask ? mask->nb[1] : -1);
 
     // loop over n_batch and n_head
     for (int ir = ir0; ir < ir1; ++ir) {
@@ -12110,10 +12113,18 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
             } break;
         case GGML_OP_ROPE:
             {
+                // from ggml-cpu/ops.h
+                void ggml_compute_forward_rope(
+                        const struct ggml_compute_params * params,
+                        struct ggml_tensor * dst);
                 ggml_compute_forward_rope(params, tensor);
             } break;
         case GGML_OP_ROPE_BACK:
             {
+                // from ggml-cpu/ops.h
+                void ggml_compute_forward_rope_back(
+                        const struct ggml_compute_params * params,
+                        struct ggml_tensor * dst);
                 ggml_compute_forward_rope_back(params, tensor);
             } break;
         case GGML_OP_CLAMP:
